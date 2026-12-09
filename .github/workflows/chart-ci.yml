@@ -1,0 +1,88 @@
+name: chart-ci
+
+# The Helm chart must lint, render into valid Kubernetes objects and pass its unit tests before
+# anything is published. `images` gates the release on it and then publishes the chart.
+#
+# The chart depends on orleap-common, which lives in a private registry for now. The login
+# needs the ORLEAP_REGISTRY_USERNAME / ORLEAP_REGISTRY_PASSWORD secrets. A pull request from a
+# fork gets no secrets: it skips these checks with a warning, while a release fails without them.
+
+on:
+  # `images` gates publishing on it.
+  workflow_call:
+  pull_request:
+    paths: ["deploy/helm/**", ".github/workflows/chart-ci.yml"]
+  push:
+    branches: [main]
+    paths: ["deploy/helm/**", ".github/workflows/chart-ci.yml"]
+
+concurrency:
+  group: chart-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CHART: deploy/helm/keasy
+  HELM_VERSION: v3.17.3
+  HELM_UNITTEST_VERSION: v0.8.2
+  KUBECONFORM_VERSION: v0.6.7
+
+jobs:
+  helm:
+    name: chart (lint + render + test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Registry login
+        id: login
+        env:
+          USERNAME: ${{ secrets.ORLEAP_REGISTRY_USERNAME }}
+          PASSWORD: ${{ secrets.ORLEAP_REGISTRY_PASSWORD }}
+        run: |
+          if [ -z "$USERNAME" ] || [ -z "$PASSWORD" ]; then
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+              echo "::warning::No ORLEAP_REGISTRY_* secrets (a fork's pull request): the chart was not checked."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::ORLEAP_REGISTRY_USERNAME and ORLEAP_REGISTRY_PASSWORD are required."
+            exit 1
+          fi
+          helm registry login registry.orleap.com --username "$USERNAME" --password-stdin <<< "$PASSWORD"
+
+      - name: Tools
+        if: steps.login.outputs.skip != 'true'
+        run: |
+          helm plugin install https://github.com/helm-unittest/helm-unittest --version "$HELM_UNITTEST_VERSION"
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin kubeconform
+
+      - name: Dependencies
+        if: steps.login.outputs.skip != 'true'
+        run: helm dependency build "$CHART"
+
+      - name: Lint
+        if: steps.login.outputs.skip != 'true'
+        run: |
+          for values in minimal orgs; do
+            helm lint --strict "$CHART" -f "$CHART/ci/$values-values.yaml"
+          done
+
+      - name: Render and validate
+        if: steps.login.outputs.skip != 'true'
+        run: |
+          for values in minimal orgs; do
+            helm template t "$CHART" -f "$CHART/ci/$values-values.yaml" | kubeconform -strict -summary
+          done
+
+      - name: Unit tests
+        if: steps.login.outputs.skip != 'true'
+        run: helm unittest "$CHART"

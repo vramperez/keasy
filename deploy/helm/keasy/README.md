@@ -2,7 +2,7 @@
 
 keasy on Kubernetes: the one web that serves every organization, the edge in front of it (oauth2-proxy), and one server per organization. Keycloak, the realm declarations and the session store are the platform's and are not deployed here.
 
-![Version: 0.1.0](https://img.shields.io/badge/Version-0.1.0-informational?style=flat-square) ![AppVersion: 0.0.4](https://img.shields.io/badge/AppVersion-0.0.4-informational?style=flat-square)
+![Version: 0.0.0](https://img.shields.io/badge/Version-0.0.0-informational?style=flat-square) ![AppVersion: dev](https://img.shields.io/badge/AppVersion-dev-informational?style=flat-square)
 
 Built on [orleap-common](https://gitlab.orleap.com/orleap/helm-charts): every Kubernetes object is
 rendered by the library from `values.yaml`, and `templates/_helpers.tpl` adds one server per entry of
@@ -24,9 +24,21 @@ Not deployed, and expected to exist:
 
 ## Install
 
+The chart is released with keasy, under the same number: keasy `0.0.7` is chart `0.0.7`, and it
+deploys the `0.0.7` images by default.
+
+```console
+helm install keasy oci://ghcr.io/kanzo-tech/charts/keasy --version 0.0.7 \
+  -n keasy --create-namespace -f my-values.yaml
+```
+
+From a checkout the chart is unreleased (`appVersion` is `dev`, an image tag that is not
+published): set `workloads.web.containers.web.image.tag` and `server.image.tag` to a release, or build the images.
+
 ```console
 helm dependency build deploy/helm/keasy
-helm install keasy deploy/helm/keasy -n keasy --create-namespace -f my-values.yaml
+helm install keasy deploy/helm/keasy -n keasy --create-namespace -f my-values.yaml \
+  --set workloads.web.containers.web.image.tag=0.0.7 --set server.image.tag=0.0.7
 ```
 
 [`ci/orgs-values.yaml`](ci/orgs-values.yaml) is a complete example: two organizations, the edge and
@@ -56,6 +68,14 @@ helm template t . -f ci/orgs-values.yaml | kubeconform -strict -summary
 helm unittest .
 helm-docs --chart-search-root . --sort-values-order=file
 ```
+
+### Releasing
+
+Nothing to do for the chart: pushing the `v*` tag that releases keasy runs the `chart-ci` checks
+above, and then the `images` workflow packages this chart as that version (both `version` and
+`appVersion`, which is why Chart.yaml holds placeholders) and pushes it to
+`oci://ghcr.io/kanzo-tech/charts/keasy`, once the images are published. The workflow needs the
+`ORLEAP_REGISTRY_USERNAME` and `ORLEAP_REGISTRY_PASSWORD` secrets while orleap-common is private.
 
 ## Requirements
 
