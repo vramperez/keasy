@@ -120,7 +120,7 @@ tests:
           of: Deployment
       - equal:
           path: spec.template.spec.containers[0].image
-          value: ghcr.io/kanzo-tech/keasy-storage:0.50.2
+          value: ghcr.io/kanzo-tech/keasy-storage:0.51.0
       - equal:
           path: spec.template.spec.serviceAccountName
           value: t-keasy-storage-acme

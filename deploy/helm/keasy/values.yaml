@@ -121,7 +121,7 @@ storage:
   image:
     registry: ghcr.io
     repository: kanzo-tech/keasy-storage
-    tag: 0.50.2
+    tag: 0.51.0
   # -- Required. Where the organization's data may live. Each is a storage URL
   # (`s3://`, `abfss://container@account.dfs.core.windows.net/`, `gs://`) and,
   # for S3, the role granted there; a location outside them is refused.
