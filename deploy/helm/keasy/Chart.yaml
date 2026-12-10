@@ -7,12 +7,15 @@ description: >-
   deployed here.
 type: application
 
-# The chart's own version, bumped on every change to the chart.
-version: 0.2.0
+# Placeholders: the `images` workflow stamps both when a release tag is pushed, as the
+# release's number (`v0.0.7` -> 0.0.7), with `helm package --version --app-version`. The
+# chart is released with the app, so nothing is bumped here.
+version: 0.0.0
 
 # The keasy release this chart ships by default, and the fallback tag of the
-# web and server images (ghcr.io/kanzo-tech/keasy-{web,server}).
-appVersion: "0.0.6"
+# web and server images (ghcr.io/kanzo-tech/keasy-{web,server}). `dev` is the
+# unreleased build: install a released chart from OCI, or set the image tags.
+appVersion: "dev"
 
 # What orleap-common requires. The `-0` lets prerelease-shaped versions from
 # managed distributions (`1.31.1-gke.1043000`) match.

@@ -6,6 +6,12 @@ name: images
 # only after every build succeeds, so a failed build never leaves a half-published tag
 # (what happened to v0.0.4, where keasy-web published but keasy-server's build failed).
 # The compose files run the tag KEASY_VERSION names (default `dev`, built locally).
+#
+# The Helm chart is released with them, under the same number: once the images are tagged, the
+# `chart` job packages deploy/helm/keasy as version and appVersion `<tag without the v>` and
+# pushes it to oci://ghcr.io/kanzo-tech/charts/keasy. The chart is gated on the same all-or-
+# nothing, so it never points at an image that was not published. Chart.yaml in the repo holds
+# placeholders (0.0.0 / dev): the real numbers are stamped here, so a release needs no commit.
 
 on:
   push:
@@ -19,17 +25,35 @@ permissions:
   attestations: write
 
 jobs:
+  # A release is cut from main: a tag on any other commit publishes nothing.
+  main-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The tag is on main
+        if: github.ref_type == 'tag'
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main; releases are cut from main."; exit 1; }
+
   server-ci:
     uses: ./.github/workflows/server-ci.yml
 
   web-ci:
     uses: ./.github/workflows/web-ci.yml
 
+  chart-ci:
+    uses: ./.github/workflows/chart-ci.yml
+    secrets: inherit
+
   # Build every image × platform on its native runner (no QEMU: the server is Rust) and push
   # the layers by digest, with no tag. fail-fast cancels the siblings on the first failure,
   # and a failed matrix leg fails this whole job, which skips `merge` — nothing gets tagged.
   build:
-    needs: [server-ci, web-ci]
+    needs: [main-only, server-ci, web-ci, chart-ci]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -157,4 +181,58 @@ jobs:
         with:
           subject-name: ghcr.io/kanzo-tech/${{ matrix.name }}
           subject-digest: ${{ steps.digest.outputs.value }}
+          push-to-registry: true
+
+  # The chart, under the release's number. Only for a tag (a manual dispatch has no version to
+  # stamp), and only once `merge` has tagged both images. `helm package` bundles orleap-common
+  # into the chart, so the package stays private in GHCR until orleap is public.
+  chart:
+    if: github.ref_type == 'tag'
+    needs: [merge]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      CHART: deploy/helm/keasy
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+
+      - name: Registry logins
+        env:
+          ORLEAP_USERNAME: ${{ secrets.ORLEAP_REGISTRY_USERNAME }}
+          ORLEAP_PASSWORD: ${{ secrets.ORLEAP_REGISTRY_PASSWORD }}
+          GHCR_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          helm registry login registry.orleap.com --username "$ORLEAP_USERNAME" --password-stdin <<< "$ORLEAP_PASSWORD"
+          helm registry login ghcr.io --username "${{ github.actor }}" --password-stdin <<< "$GHCR_PASSWORD"
+
+      - run: helm dependency build "$CHART"
+
+      - name: Package
+        id: package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          helm package "$CHART" --version "$version" --app-version "$version" --destination "$RUNNER_TEMP/chart"
+          echo "file=$RUNNER_TEMP/chart/keasy-$version.tgz" >> "$GITHUB_OUTPUT"
+
+      - name: Push
+        id: push
+        run: |
+          helm push "${{ steps.package.outputs.file }}" oci://ghcr.io/kanzo-tech/charts 2>&1 | tee "$RUNNER_TEMP/push.log"
+          digest=$(sed -n 's/^Digest: //p' "$RUNNER_TEMP/push.log")
+          [ -n "$digest" ] || { echo "::error::helm push printed no digest"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/kanzo-tech/charts/keasy
+          subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true

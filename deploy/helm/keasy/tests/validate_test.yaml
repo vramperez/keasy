@@ -39,16 +39,17 @@ tests:
       - failedTemplate:
           errorPattern: "`keycloak.url` is required"
 
-  - it: refuses a secret key that is not 32 bytes
+  - it: requires the organization's storage locations
     set:
-      organizations.acme.secretKey: c2hvcnQ=
+      organizations.acme.storage.locations: []
     asserts:
       - failedTemplate:
-          errorPattern: "must be 32 bytes"
+          errorPattern: "`storage.locations` is required"
 
   - it: refuses an alias that is not a DNS label
     set:
-      organizations.Acme_Inc.secretKey: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+      organizations.Acme_Inc.storage.locations:
+        - {kind: gcs, url: "gs://acme/"}
     asserts:
       - failedTemplate:
           errorPattern: "must be a DNS label"
@@ -68,3 +69,39 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "16, 24 or 32"
+
+  - it: refuses an empty storage image tag, which is kanzo-ui's and not keasy's
+    set:
+      organizations.acme.storage.image.tag: ""
+      organizations.acme.storage.locations:
+        - {kind: s3, url: "s3://acme/", region: eu-west-1, roleArn: "arn:aws:iam::123456789012:role/r"}
+    asserts:
+      - failedTemplate:
+          errorPattern: "`storage.image.tag` cannot be empty"
+
+  - it: refuses an S3 storage location without its role
+    set:
+      organizations.acme.storage.locations:
+        - {kind: s3, url: "s3://acme/"}
+    asserts:
+      - failedTemplate:
+          errorPattern: "`region` and the `roleArn`"
+
+  - it: refuses a storage location without a kind and a url
+    set:
+      organizations.acme.storage.locations:
+        - {url: "s3://acme/"}
+    asserts:
+      - failedTemplate:
+          errorPattern: "needs a `kind`"
+
+  - it: renders a storage service for an organization that declares locations
+    set:
+      organizations.acme.storage.locations:
+        - {kind: gcs, url: "gs://acme/"}
+    asserts:
+      - containsDocument:
+          kind: Deployment
+          apiVersion: apps/v1
+          name: t-keasy-storage-acme
+          any: true

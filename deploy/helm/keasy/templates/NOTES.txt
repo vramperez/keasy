@@ -20,4 +20,4 @@ No Ingress is enabled: route <alias>.{{ .Values.domain }} to the Service
 Each server keeps its organization in a SQLite database on its own volume:
   - it runs one replica and updates stop the old pod first (brief downtime);
   - there are no migrations: a release that changes the schema says so;
-  - its secretKey seals the stored credentials, and losing it makes the volume unreadable.
+  - it stores no credential of the organization's: its storage service (<release>-keasy-storage-<alias>) vends them.
