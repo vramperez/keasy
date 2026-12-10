@@ -32,16 +32,23 @@ otherwise only show up as a server that will not start or a sign-in loop.
   {{- if gt (len (printf "%s-data" $name)) 63 -}}
     {{- fail (printf "keasy: organization %q: %q is longer than 63 characters; shorten the release name or set fullnameOverride" $alias $name) -}}
   {{- end -}}
-  {{- if $org.existingSecret -}}
-    {{- if $org.bootstrap -}}
-      {{- fail (printf "keasy: organization %q: `bootstrap` cannot go with `existingSecret`; put it in that Secret under `bootstrap.json` and set `bootstrapInSecret: true`" $alias) -}}
-    {{- end -}}
+  {{- $st := include "keasy.storage" (dict "rootContext" $ "org" $org) | fromYaml -}}
+  {{- if not $st.locations -}}
+    {{- fail (printf "keasy: organization %q: `storage.locations` is required: the server holds no key of the organization's, every credential it hands out is vended by the storage service for one of these locations (see `storage` in values.yaml)" $alias) -}}
   {{- else -}}
-    {{- if not $org.secretKey -}}
-      {{- fail (printf "keasy: organization %q: `secretKey` (or `existingSecret`) is required: 32 random bytes, base64 (`openssl rand -base64 32`)" $alias) -}}
+    {{- if not ($st.image).tag -}}
+      {{- fail (printf "keasy: organization %q: `storage.image.tag` cannot be empty: it is the release of kanzo-ui's storage service (ghcr.io/kanzo-tech/keasy-storage), not keasy's" $alias) -}}
     {{- end -}}
-    {{- if ne (len (b64dec $org.secretKey)) 32 -}}
-      {{- fail (printf "keasy: organization %q: `secretKey` must be 32 bytes encoded in base64 (`openssl rand -base64 32`)" $alias) -}}
+    {{- if gt (len (include "keasy.storageName" (dict "rootContext" $ "alias" $alias))) 63 -}}
+      {{- fail (printf "keasy: organization %q: the name of its storage service is longer than 63 characters; shorten the release name or set fullnameOverride" $alias) -}}
+    {{- end -}}
+    {{- range $i, $loc := $st.locations -}}
+      {{- if not (and (kindIs "map" $loc) $loc.kind $loc.url) -}}
+        {{- fail (printf "keasy: organization %q: `storage.locations[%d]` needs a `kind` (s3, adls or gcs) and a `url`" $alias $i) -}}
+      {{- end -}}
+      {{- if and (eq $loc.kind "s3") (not (and $loc.region $loc.roleArn)) -}}
+        {{- fail (printf "keasy: organization %q: `storage.locations[%d]` is an S3 location: it needs `region` and the `roleArn` the service assumes there" $alias $i) -}}
+      {{- end -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}

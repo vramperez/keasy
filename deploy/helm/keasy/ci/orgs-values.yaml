@@ -10,22 +10,42 @@ authProxy:
   redisUrl: redis://valkey.auth.svc:6379
 global:
   imagePullSecrets: [ghcr-pull]
-server:
-  s3:
-    endpointUrl: http://seaweedfs.storage.svc:8333
-    stsEndpointUrl: http://seaweedfs.storage.svc:8333
 organizations:
   acme:
-    secretKey: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
     workspaceName: Acme
     branding:
       logo: https://acme.example/logo.svg
     bootstrap:
-      secrets: []
+      connections:
+        - name: Acme data
+          target: {url: "s3://acme-data/graphs/", direction: source}
     persistence:
       size: 5Gi
+    storage:
+      serviceAccount:
+        annotations:
+          eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/keasy-storage
+      locations:
+        - kind: s3
+          url: s3://acme-data/graphs
+          region: eu-west-1
+          roleArn: arn:aws:iam::123456789012:role/keasy-acme
+          externalId: acme-external-id
   globex:
-    existingSecret: globex-keasy
+    # An S3-compatible store (SeaweedFS), reached through its own STS.
+    storage:
+      env:
+        AWS_ACCESS_KEY_ID:
+          secretKeyRef: {name: globex-storage, key: access-key-id}
+        AWS_SECRET_ACCESS_KEY:
+          secretKeyRef: {name: globex-storage, key: secret-access-key}
+      locations:
+        - kind: s3
+          url: s3://globex-data/
+          region: us-east-1
+          roleArn: arn:aws:iam::000000000000:role/keasy-vended
+          stsEndpoint: http://seaweedfs.storage.svc:8333
+          s3Endpoint: https://s3.globex.example
 ingresses:
   main:
     enabled: true

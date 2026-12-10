@@ -14,13 +14,14 @@ rendered by the library from `values.yaml`, and `templates/_helpers.tpl` adds on
 |-----------|-------|------------|
 | `web` | `ghcr.io/kanzo-tech/keasy-web` | The one web for every organization. It reads the organization from the host (`<alias>.<domain>`) and forwards `/api/v1` to that organization's server. Stateless, scalable. |
 | `auth-proxy` | `quay.io/oauth2-proxy/oauth2-proxy` | The edge (kanzo-ui's `auth-proxy`): signs the person in as keasy's client and forwards the access token to the web. Optional (`authProxy.enabled`). |
-| `server-<alias>` | `ghcr.io/kanzo-tech/keasy-server` | One per organization: its own Deployment, Service, SQLite volume and Secret. One replica, `Recreate`. |
+| `server-<alias>` | `ghcr.io/kanzo-tech/keasy-server` | One per organization: its own Deployment, Service and SQLite volume. One replica, `Recreate`. |
+| `storage-<alias>` | `ghcr.io/kanzo-tech/keasy-storage` | One per organization (kanzo-ui's `services/storage`): vends the credential that opens one prefix of the organization's storage, for an hour, and only to that organization's server (NetworkPolicy). It holds no key: its authority is the pod's cloud identity (`storage.serviceAccount.annotations`). Stateless. |
 
 Not deployed, and expected to exist:
 
 - **Keycloak**, with the `kanzo` realm, keasy's client and every organization declared in it (kanzo-ui's `auth-realm`).
 - The **Redis/Valkey** the edge keeps sessions in, if `authProxy.redisUrl` is set.
-- The **object store** (S3/STS) the servers' connections point at.
+- The organization's **object store** (S3, ADLS or GCS), with a role the storage service's identity may assume.
 
 ## Install
 
@@ -43,7 +44,7 @@ helm install keasy deploy/helm/keasy -n keasy --create-namespace -f my-values.ya
 
 [`ci/orgs-values.yaml`](ci/orgs-values.yaml) is a complete example: two organizations, the edge and
 an Ingress with TLS. The chart refuses to render without `domain`, `keycloak.url`, at least one
-organization with its `secretKey` (or `existingSecret`) and, with the edge, its secrets.
+organization with its `storage.locations` and, with the edge, its secrets.
 
 ### Adding an organization
 
@@ -89,58 +90,65 @@ Kubernetes: `>=1.30.0-0`
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| domain | string | `""` | Base domain. Every organization is served at `<alias>.<domain>`; the web reads the organization from that subdomain. |
-| keycloak.url | string | `""` | Keycloak's origin as the browser reaches it, e.g. `https://auth.example.com`. The issuer every token names is derived from it, so it must be exactly what Keycloak's KC_HOSTNAME is. |
-| keycloak.internalUrl | string | `""` | Keycloak's origin inside the cluster, e.g. `http://keycloak.auth.svc:8080`. Keys, token redemption and logout go through it. Empty: `keycloak.url`. |
-| keycloak.realm | string | `"kanzo"` | Realm keasy's client and organizations are declared in. |
-| oidc.clientId | string | `"keasy"` | keasy's OIDC client, declared in the realm by kanzo-ui's auth-realm. |
 | authProxy | object | `{"clientSecret":"","cookieSecret":"","enabled":true,"existingSecret":"","extraEnv":{},"redisUrl":"","scope":"openid email profile organization:* keasy-api","whitelistDomains":""}` | Edge in front of the web (oauth2-proxy, kanzo-ui's `auth-proxy`): it signs the person in as keasy's client, keeps the session and forwards the access token to the web. One proxy serves every organization. |
-| authProxy.enabled | bool | `true` | Deploy the edge. Off only when something else signs people in and forwards the token; the web never does it by itself. |
 | authProxy.clientSecret | string | `""` | Client secret of `oidc.clientId` in Keycloak. Ignored with `existingSecret`. |
 | authProxy.cookieSecret | string | `""` | Cookie secret: 16, 24 or 32 bytes (`openssl rand -base64 32 | head -c 32`). Ignored with `existingSecret`. |
+| authProxy.enabled | bool | `true` | Deploy the edge. Off only when something else signs people in and forwards the token; the web never does it by itself. |
 | authProxy.existingSecret | string | `""` | Secret holding `client-secret` and `cookie-secret`, managed outside the chart (sealed-secrets, external-secrets...). The two values above are then ignored. |
+| authProxy.extraEnv | object | `{}` | Extra oauth2-proxy variables (`OAUTH2_PROXY_*`), merged over the chart's. |
 | authProxy.redisUrl | string | `""` | Redis/Valkey sessions are kept in, e.g. `redis://valkey.auth.svc:6379`, as the platform runs it. Empty: sessions live in the cookie itself. |
 | authProxy.scope | string | `"openid email profile organization:* keasy-api"` | Scopes requested: keasy's API in `aud` and every organization the person belongs to. |
 | authProxy.whitelistDomains | string | `""` | Domains the edge may redirect back to after sign-in. Empty: `.<domain>`, every organization. |
-| authProxy.extraEnv | object | `{}` | Extra oauth2-proxy variables (`OAUTH2_PROXY_*`), merged over the chart's. |
-| server | object | `{"env":{},"image":{"registry":"ghcr.io","repository":"kanzo-tech/keasy-server","tag":""},"logLevel":"info","persistence":{"accessModes":["ReadWriteOnce"],"retain":true,"size":"1Gi","storageClass":""},"pod":{},"resources":{},"resourcesPreset":"small","s3":{"endpointUrl":"","stsEndpointUrl":""},"workspaceName":"Workspace"}` | Defaults of every organization's server. Each entry of `organizations` can override any of these keys. |
-| server.image.tag | string | `""` | Empty: the chart's appVersion. |
-| server.logLevel | string | `"info"` | `RUST_LOG` filter. The server logs JSON to stdout. |
-| server.workspaceName | string | `"Workspace"` | Name the organization's workspace takes the first time it starts. |
-| server.s3 | object | `{"endpointUrl":"","stsEndpointUrl":""}` | S3 and STS endpoints of a non-AWS object store (SeaweedFS, MinIO...). Empty: AWS. The credentials are not here: they are connections stored by the server (through the API or `bootstrap`). |
-| server.s3.endpointUrl | string | `""` | `AWS_ENDPOINT_URL_S3`. |
-| server.s3.stsEndpointUrl | string | `""` | `AWS_ENDPOINT_URL_STS`. |
-| server.persistence | object | `{"accessModes":["ReadWriteOnce"],"retain":true,"size":"1Gi","storageClass":""}` | The server's SQLite database. SQLite allows one writer, so every server runs one replica and an update stops the old pod before the new one starts. |
-| server.persistence.storageClass | string | `""` | Empty: the cluster's default (or `global.storageClass`). |
-| server.persistence.retain | bool | `true` | Keep the volume when the release is uninstalled: it holds the organization's dashboards, members and sealed credentials. |
-| server.resources | object | `{}` | Resources of each server's container. |
-| server.resourcesPreset | string | `"small"` | orleap-common preset (nano, micro, small...), used when `resources` is empty. |
-| server.env | object | `{}` | Extra variables of each server's container (orleap-common `env` map). |
-| server.pod | object | `{}` | Extra pod options (orleap-common `pod`: nodeSelector, tolerations...). |
-| organizations | object | `{}` | Organizations, keyed by their alias in Keycloak (the subdomain they are served at). Each one gets its own server: a Deployment, a Service named `<fullname>-server-<alias>` (the web addresses it by that name), a volume and a Secret. Every key of `server` can be overridden per organization. |
-| global.imageRegistry | string | `""` | Registry for every image, in place of each image's own. |
-| global.imagePullSecrets | list | `[]` | Pull secrets of every pod, e.g. `[ghcr-pull]` while the images are private. |
-| global.storageClass | string | `""` | Storage class of every volume without its own. |
-| global.labels | object | `{}` |  |
-| global.annotations | object | `{}` |  |
-| defaultPodOptions.automountServiceAccountToken | bool | `false` |  |
-| defaultPodOptions.enableServiceLinks | bool | `false` |  |
-| defaultPodOptions.securityContext.runAsNonRoot | bool | `true` |  |
-| defaultPodOptions.securityContext.seccompProfile.type | string | `"RuntimeDefault"` |  |
-| defaultPodOptions.podAntiAffinityPreset | string | `"soft"` |  |
 | defaultContainerOptions.image.pullPolicy | string | `"IfNotPresent"` |  |
 | defaultContainerOptions.securityContext.allowPrivilegeEscalation | bool | `false` |  |
-| defaultContainerOptions.securityContext.readOnlyRootFilesystem | bool | `true` |  |
 | defaultContainerOptions.securityContext.capabilities.drop[0] | string | `"ALL"` |  |
-| workloads.web | object | `{"autoscaling":{"enabled":false,"maxReplicas":6,"minReplicas":2,"targetCPUUtilizationPercentage":80},"containers":{"web":{"env":{"KEASY_API_URL":"{{ include \"keasy.apiUrl\" . }}","KEASY_BASE_DOMAIN":"{{ .Values.domain }}","KEASY_OIDC_CLIENT_ID":"{{ .Values.oidc.clientId }}","KEASY_OIDC_ISSUER_URL":"{{ include \"keasy.issuerUrl\" . }}","KEASY_OIDC_JWKS_URL":"{{ include \"keasy.internalRealmUrl\" . }}/protocol/openid-connect/certs"},"image":{"registry":"ghcr.io","repository":"kanzo-tech/keasy-web","tag":""},"livenessProbe":{"failureThreshold":3,"periodSeconds":20},"ports":{"http":{"containerPort":3000}},"readinessProbe":{"periodSeconds":10},"resourcesPreset":"small","startupProbe":{"failureThreshold":12,"periodSeconds":5}}},"pdb":{"enabled":false,"maxUnavailable":1},"pod":{"annotations":{"checksum/config":"{{ include \"keasy.checksum.web\" . }}"},"securityContext":{"fsGroup":101,"runAsGroup":101,"runAsUser":100}},"replicas":2,"type":"deployment"}` | The web, one for every organization. Stateless: it holds no secret and no session, so it scales freely. |
-| workloads.auth-proxy | object | `{"containers":{"proxy":{"env":{"OAUTH2_PROXY_API_ROUTES":"^/api/v1/","OAUTH2_PROXY_BACKEND_LOGOUT_URL":"{{ include \"keasy.internalRealmUrl\" . }}/protocol/openid-connect/logout?id_token_hint={id_token}","OAUTH2_PROXY_CLIENT_ID":"{{ .Values.oidc.clientId }}","OAUTH2_PROXY_CLIENT_SECRET":{"secretKeyRef":{"key":"client-secret","name":"{{ include \"keasy.authProxy.secretName\" . }}"}},"OAUTH2_PROXY_CODE_CHALLENGE_METHOD":"S256","OAUTH2_PROXY_COOKIE_NAME":"__Host-session","OAUTH2_PROXY_COOKIE_REFRESH":"1m","OAUTH2_PROXY_COOKIE_SAMESITE":"lax","OAUTH2_PROXY_COOKIE_SECRET":{"secretKeyRef":{"key":"cookie-secret","name":"{{ include \"keasy.authProxy.secretName\" . }}"}},"OAUTH2_PROXY_COOKIE_SECURE":"true","OAUTH2_PROXY_EMAIL_DOMAINS":"*","OAUTH2_PROXY_HTTP_ADDRESS":"0.0.0.0:4180","OAUTH2_PROXY_LOGIN_URL":"{{ include \"keasy.issuerUrl\" . }}/protocol/openid-connect/auth","OAUTH2_PROXY_OIDC_ISSUER_URL":"{{ include \"keasy.issuerUrl\" . }}","OAUTH2_PROXY_OIDC_JWKS_URL":"{{ include \"keasy.internalRealmUrl\" . }}/protocol/openid-connect/certs","OAUTH2_PROXY_PASS_ACCESS_TOKEN":"true","OAUTH2_PROXY_PROVIDER":"keycloak-oidc","OAUTH2_PROXY_PROXY_PREFIX":"/api/auth","OAUTH2_PROXY_REDEEM_URL":"{{ include \"keasy.internalRealmUrl\" . }}/protocol/openid-connect/token","OAUTH2_PROXY_REDIS_CONNECTION_URL":"{{ .Values.authProxy.redisUrl }}","OAUTH2_PROXY_REVERSE_PROXY":"true","OAUTH2_PROXY_SCOPE":"{{ .Values.authProxy.scope }}","OAUTH2_PROXY_SESSION_STORE_TYPE":"{{ ternary \"redis\" \"cookie\" (not (empty .Values.authProxy.redisUrl)) }}","OAUTH2_PROXY_SKIP_OIDC_DISCOVERY":"true","OAUTH2_PROXY_SKIP_PROVIDER_BUTTON":"true","OAUTH2_PROXY_UPSTREAMS":"http://{{ include \"orleap-common.lib.object.nameById\" (dict \"rootContext\" . \"collection\" \"services\" \"identifier\" \"web\") }}:3000","OAUTH2_PROXY_VALIDATE_URL":"{{ include \"keasy.internalRealmUrl\" . }}/protocol/openid-connect/userinfo","OAUTH2_PROXY_WHITELIST_DOMAINS":"{{ .Values.authProxy.whitelistDomains | default (printf \".%s\" .Values.domain) }}"},"image":{"registry":"quay.io","repository":"oauth2-proxy/oauth2-proxy","tag":"v7.15.5"},"livenessProbe":{"httpGet":{"path":"/ping","port":"http"},"periodSeconds":20},"ports":{"http":{"containerPort":4180}},"readinessProbe":{"httpGet":{"path":"/ready","port":"http"},"periodSeconds":10},"resourcesPreset":"nano"}},"enabled":"{{ .Values.authProxy.enabled }}","pdb":{"enabled":false,"maxUnavailable":1},"pod":{"annotations":{"checksum/config":"{{ include \"keasy.checksum.authProxy\" . }}"}},"replicas":2,"type":"deployment"}` | The edge (oauth2-proxy), configured as kanzo-ui's `auth-proxy`. |
-| services.web.ports.http.port | int | `3000` |  |
-| services.web.ports.http.targetPort | string | `"http"` |  |
-| services.auth-proxy.enabled | string | `"{{ .Values.authProxy.enabled }}"` |  |
-| services.auth-proxy.ports.http.port | int | `4180` |  |
-| services.auth-proxy.ports.http.targetPort | string | `"http"` |  |
+| defaultContainerOptions.securityContext.readOnlyRootFilesystem | bool | `true` |  |
+| defaultPodOptions.automountServiceAccountToken | bool | `false` |  |
+| defaultPodOptions.enableServiceLinks | bool | `false` |  |
+| defaultPodOptions.podAntiAffinityPreset | string | `"soft"` |  |
+| defaultPodOptions.securityContext.runAsNonRoot | bool | `true` |  |
+| defaultPodOptions.securityContext.seccompProfile.type | string | `"RuntimeDefault"` |  |
+| domain | string | `""` | Base domain. Every organization is served at `<alias>.<domain>`; the web reads the organization from that subdomain. |
+| global.annotations | object | `{}` |  |
+| global.imagePullSecrets | list | `[]` | Pull secrets of every pod, e.g. `[ghcr-pull]` while the images are private. |
+| global.imageRegistry | string | `""` | Registry for every image, in place of each image's own. |
+| global.labels | object | `{}` |  |
+| global.storageClass | string | `""` | Storage class of every volume without its own. |
+| ingresses.main | object | `{"annotations":{},"certManager":{},"className":"","enabled":false,"hosts":[],"tls":[]}` | The way in for every organization. With no `hosts`, the chart routes `<alias>.<domain>` of every organization to the edge (to the web when `authProxy.enabled` is false). With `tls: [{}]` the certificate is `<fullname>-tls` and covers every host. |
+| keycloak.internalUrl | string | `""` | Keycloak's origin inside the cluster, e.g. `http://keycloak.auth.svc:8080`. Keys, token redemption and logout go through it. Empty: `keycloak.url`. |
+| keycloak.realm | string | `"kanzo"` | Realm keasy's client and organizations are declared in. |
+| keycloak.url | string | `""` | Keycloak's origin as the browser reaches it, e.g. `https://auth.example.com`. The issuer every token names is derived from it, so it must be exactly what Keycloak's KC_HOSTNAME is. |
+| oidc.clientId | string | `"keasy"` | keasy's OIDC client, declared in the realm by kanzo-ui's auth-realm. |
+| organizations | object | `{}` | Organizations, keyed by their alias in Keycloak (the subdomain they are served at). Each one gets its own server: a Deployment, a Service named `<fullname>-server-<alias>` (the web addresses it by that name), a volume and its storage service. Every key of `server` can be overridden per organization. |
+| persistence.web-tmp | object | `{"advancedMounts":{"web":{"web":[{"path":"/tmp","subPath":"tmp"},{"path":"/app/web/.next/cache","subPath":"next-cache"}]}},"type":"emptyDir"}` | Scratch space of the web: Next's image cache and /tmp, on a read-only root filesystem. |
 | secrets.auth-proxy.enabled | string | `"{{ and .Values.authProxy.enabled (not .Values.authProxy.existingSecret) }}"` |  |
 | secrets.auth-proxy.stringData.client-secret | string | `"{{ .Values.authProxy.clientSecret }}"` |  |
 | secrets.auth-proxy.stringData.cookie-secret | string | `"{{ .Values.authProxy.cookieSecret }}"` |  |
-| persistence.web-tmp | object | `{"advancedMounts":{"web":{"web":[{"path":"/tmp","subPath":"tmp"},{"path":"/app/web/.next/cache","subPath":"next-cache"}]}},"type":"emptyDir"}` | Scratch space of the web: Next's image cache and /tmp, on a read-only root filesystem. |
-| ingresses.main | object | `{"annotations":{},"certManager":{},"className":"","enabled":false,"hosts":[],"tls":[]}` | The way in for every organization. With no `hosts`, the chart routes `<alias>.<domain>` of every organization to the edge (to the web when `authProxy.enabled` is false). With `tls: [{}]` the certificate is `<fullname>-tls` and covers every host. |
+| server | object | `{"env":{},"image":{"registry":"ghcr.io","repository":"kanzo-tech/keasy-server","tag":""},"logLevel":"info","persistence":{"accessModes":["ReadWriteOnce"],"retain":true,"size":"1Gi","storageClass":""},"pod":{},"resources":{},"resourcesPreset":"small","workspaceName":"Workspace"}` | Defaults of every organization's server. Each entry of `organizations` can override any of these keys. |
+| server.env | object | `{}` | Extra variables of each server's container (orleap-common `env` map). |
+| server.image.tag | string | `""` | Empty: the chart's appVersion. |
+| server.logLevel | string | `"info"` | `RUST_LOG` filter. The server logs JSON to stdout. |
+| server.persistence | object | `{"accessModes":["ReadWriteOnce"],"retain":true,"size":"1Gi","storageClass":""}` | The server's SQLite database. SQLite allows one writer, so every server runs one replica and an update stops the old pod before the new one starts. |
+| server.persistence.retain | bool | `true` | Keep the volume when the release is uninstalled: it holds the organization's dashboards, members and sealed credentials. |
+| server.persistence.storageClass | string | `""` | Empty: the cluster's default (or `global.storageClass`). |
+| server.pod | object | `{}` | Extra pod options (orleap-common `pod`: nodeSelector, tolerations...). |
+| server.resources | object | `{}` | Resources of each server's container. |
+| server.resourcesPreset | string | `"small"` | orleap-common preset (nano, micro, small...), used when `resources` is empty. |
+| server.workspaceName | string | `"Workspace"` | Name the organization's workspace takes the first time it starts. |
+| services.auth-proxy.enabled | string | `"{{ .Values.authProxy.enabled }}"` |  |
+| services.auth-proxy.ports.http.port | int | `4180` |  |
+| services.auth-proxy.ports.http.targetPort | string | `"http"` |  |
+| services.web.ports.http.port | int | `3000` |  |
+| services.web.ports.http.targetPort | string | `"http"` |  |
+| storage | object | `{"env":{},"image":{"registry":"ghcr.io","repository":"kanzo-tech/keasy-storage","tag":"0.50.2"},"locations":[],"networkPolicy":{"enabled":true},"pod":{},"replicas":1,"resources":{},"resourcesPreset":"micro","serviceAccount":{"annotations":{},"automountToken":false}}` | Defaults of every organization's storage service (kanzo-ui's `services/storage`): it vends the credentials that open one prefix of the organization's storage, for an hour, to the organization's server and to no one else. Every organization has one: the server holds no key of the organization's, so without it nothing could be read or written, and each organization declares its own `storage.locations`. Each entry of `organizations` can override any of these keys under its own `storage`. |
+| storage.env | object | `{}` | Extra variables of the container (orleap-common `env` map). For an object store that is not AWS this is where the deployment's identity goes: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` as `secretKeyRef`s. |
+| storage.locations | list | `[]` | Required. Where the organization's data may live. Each is a storage URL (`s3://`, `abfss://container@account.dfs.core.windows.net/`, `gs://`) and, for S3, the role granted there; a location outside them is refused. Serialized as `STORAGE_LOCATIONS`. Set it per organization:   locations:     - kind: s3       url: s3://acme-data/graphs       region: eu-west-1       roleArn: arn:aws:iam::123456789012:role/keasy-storage       externalId: ""       # S3-compatible store (SeaweedFS, MinIO...), reached through its STS:       stsEndpoint: http://seaweedfs.storage.svc:8333       s3Endpoint: https://s3.acme.example |
+| storage.networkPolicy | object | `{"enabled":true}` | NetworkPolicy that lets only the organization's server reach the service: the web, the edge and Keycloak cannot. Needs a CNI that enforces them. |
+| storage.pod | object | `{}` | Extra pod options (orleap-common `pod`: labels, nodeSelector, tolerations...). AKS workload identity wants the label `azure.workload.identity/use: "true"`. |
+| storage.replicas | int | `1` | Stateless; more than one only for availability. |
+| storage.resourcesPreset | string | `"micro"` | orleap-common preset (nano, micro, small...), used when `resources` is empty. |
+| storage.serviceAccount | object | `{"annotations":{},"automountToken":false}` | The identity the cloud grants a role on the organization's storage: the service holds no key of the organization's, its authority is the pod's (AWS's default chain, `DefaultAzureCredential`, Google's ADC). |
+| storage.serviceAccount.annotations | object | `{}` | Where the cloud reads which identity the pods are, e.g. on EKS `eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/keasy-storage` (IRSA), on GKE `iam.gke.io/gcp-service-account: ...`, on AKS `azure.workload.identity/client-id: ...`. |
+| storage.serviceAccount.automountToken | bool | `false` | Mount the ServiceAccount token. Needed only by an identity provider that does not project its own (a plain `AWS_WEB_IDENTITY_TOKEN_FILE` setup does not). |
+| workloads.auth-proxy | object | `{"containers":{"proxy":{"env":{"OAUTH2_PROXY_API_ROUTES":"^/api/v1/","OAUTH2_PROXY_BACKEND_LOGOUT_URL":"{{ include \"keasy.internalRealmUrl\" . }}/protocol/openid-connect/logout?id_token_hint={id_token}","OAUTH2_PROXY_CLIENT_ID":"{{ .Values.oidc.clientId }}","OAUTH2_PROXY_CLIENT_SECRET":{"secretKeyRef":{"key":"client-secret","name":"{{ include \"keasy.authProxy.secretName\" . }}"}},"OAUTH2_PROXY_CODE_CHALLENGE_METHOD":"S256","OAUTH2_PROXY_COOKIE_NAME":"__Host-session","OAUTH2_PROXY_COOKIE_REFRESH":"1m","OAUTH2_PROXY_COOKIE_SAMESITE":"lax","OAUTH2_PROXY_COOKIE_SECRET":{"secretKeyRef":{"key":"cookie-secret","name":"{{ include \"keasy.authProxy.secretName\" . }}"}},"OAUTH2_PROXY_COOKIE_SECURE":"true","OAUTH2_PROXY_EMAIL_DOMAINS":"*","OAUTH2_PROXY_HTTP_ADDRESS":"0.0.0.0:4180","OAUTH2_PROXY_LOGIN_URL":"{{ include \"keasy.issuerUrl\" . }}/protocol/openid-connect/auth","OAUTH2_PROXY_OIDC_ISSUER_URL":"{{ include \"keasy.issuerUrl\" . }}","OAUTH2_PROXY_OIDC_JWKS_URL":"{{ include \"keasy.internalRealmUrl\" . }}/protocol/openid-connect/certs","OAUTH2_PROXY_PASS_ACCESS_TOKEN":"true","OAUTH2_PROXY_PROVIDER":"keycloak-oidc","OAUTH2_PROXY_PROXY_PREFIX":"/api/auth","OAUTH2_PROXY_REDEEM_URL":"{{ include \"keasy.internalRealmUrl\" . }}/protocol/openid-connect/token","OAUTH2_PROXY_REDIS_CONNECTION_URL":"{{ .Values.authProxy.redisUrl }}","OAUTH2_PROXY_REVERSE_PROXY":"true","OAUTH2_PROXY_SCOPE":"{{ .Values.authProxy.scope }}","OAUTH2_PROXY_SESSION_STORE_TYPE":"{{ ternary \"redis\" \"cookie\" (not (empty .Values.authProxy.redisUrl)) }}","OAUTH2_PROXY_SKIP_OIDC_DISCOVERY":"true","OAUTH2_PROXY_SKIP_PROVIDER_BUTTON":"true","OAUTH2_PROXY_UPSTREAMS":"http://{{ include \"orleap-common.lib.object.nameById\" (dict \"rootContext\" . \"collection\" \"services\" \"identifier\" \"web\") }}:3000","OAUTH2_PROXY_VALIDATE_URL":"{{ include \"keasy.internalRealmUrl\" . }}/protocol/openid-connect/userinfo","OAUTH2_PROXY_WHITELIST_DOMAINS":"{{ .Values.authProxy.whitelistDomains | default (printf \".%s\" .Values.domain) }}"},"image":{"registry":"quay.io","repository":"oauth2-proxy/oauth2-proxy","tag":"v7.15.5"},"livenessProbe":{"httpGet":{"path":"/ping","port":"http"},"periodSeconds":20},"ports":{"http":{"containerPort":4180}},"readinessProbe":{"httpGet":{"path":"/ready","port":"http"},"periodSeconds":10},"resourcesPreset":"nano"}},"enabled":"{{ .Values.authProxy.enabled }}","pdb":{"enabled":false,"maxUnavailable":1},"pod":{"annotations":{"checksum/config":"{{ include \"keasy.checksum.authProxy\" . }}"}},"replicas":2,"type":"deployment"}` | The edge (oauth2-proxy), configured as kanzo-ui's `auth-proxy`. |
+| workloads.web | object | `{"autoscaling":{"enabled":false,"maxReplicas":6,"minReplicas":2,"targetCPUUtilizationPercentage":80},"containers":{"web":{"env":{"KEASY_API_URL":"{{ include \"keasy.apiUrl\" . }}","KEASY_BASE_DOMAIN":"{{ .Values.domain }}","KEASY_OIDC_CLIENT_ID":"{{ .Values.oidc.clientId }}","KEASY_OIDC_ISSUER_URL":"{{ include \"keasy.issuerUrl\" . }}","KEASY_OIDC_JWKS_URL":"{{ include \"keasy.internalRealmUrl\" . }}/protocol/openid-connect/certs"},"image":{"registry":"ghcr.io","repository":"kanzo-tech/keasy-web","tag":""},"livenessProbe":{"failureThreshold":3,"periodSeconds":20},"ports":{"http":{"containerPort":3000}},"readinessProbe":{"periodSeconds":10},"resourcesPreset":"small","startupProbe":{"failureThreshold":12,"periodSeconds":5}}},"pdb":{"enabled":false,"maxUnavailable":1},"pod":{"annotations":{"checksum/config":"{{ include \"keasy.checksum.web\" . }}"},"securityContext":{"fsGroup":101,"runAsGroup":101,"runAsUser":100}},"replicas":2,"type":"deployment"}` | The web, one for every organization. Stateless: it holds no secret and no session, so it scales freely. |

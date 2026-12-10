@@ -14,13 +14,14 @@ rendered by the library from `values.yaml`, and `templates/_helpers.tpl` adds on
 |-----------|-------|------------|
 | `web` | `ghcr.io/kanzo-tech/keasy-web` | The one web for every organization. It reads the organization from the host (`<alias>.<domain>`) and forwards `/api/v1` to that organization's server. Stateless, scalable. |
 | `auth-proxy` | `quay.io/oauth2-proxy/oauth2-proxy` | The edge (kanzo-ui's `auth-proxy`): signs the person in as keasy's client and forwards the access token to the web. Optional (`authProxy.enabled`). |
-| `server-<alias>` | `ghcr.io/kanzo-tech/keasy-server` | One per organization: its own Deployment, Service, SQLite volume and Secret. One replica, `Recreate`. |
+| `server-<alias>` | `ghcr.io/kanzo-tech/keasy-server` | One per organization: its own Deployment, Service and SQLite volume. One replica, `Recreate`. |
+| `storage-<alias>` | `ghcr.io/kanzo-tech/keasy-storage` | One per organization (kanzo-ui's `services/storage`): vends the credential that opens one prefix of the organization's storage, for an hour, and only to that organization's server (NetworkPolicy). It holds no key: its authority is the pod's cloud identity (`storage.serviceAccount.annotations`). Stateless. |
 
 Not deployed, and expected to exist:
 
 - **Keycloak**, with the `kanzo` realm, keasy's client and every organization declared in it (kanzo-ui's `auth-realm`).
 - The **Redis/Valkey** the edge keeps sessions in, if `authProxy.redisUrl` is set.
-- The **object store** (S3/STS) the servers' connections point at.
+- The organization's **object store** (S3, ADLS or GCS), with a role the storage service's identity may assume.
 
 ## Install
 
@@ -43,7 +44,7 @@ helm install keasy deploy/helm/keasy -n keasy --create-namespace -f my-values.ya
 
 [`ci/orgs-values.yaml`](ci/orgs-values.yaml) is a complete example: two organizations, the edge and
 an Ingress with TLS. The chart refuses to render without `domain`, `keycloak.url`, at least one
-organization with its `secretKey` (or `existingSecret`) and, with the edge, its secrets.
+organization with its `storage.locations` and, with the edge, its secrets.
 
 ### Adding an organization
 

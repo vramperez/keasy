@@ -6,4 +6,6 @@ authProxy:
   enabled: false
 organizations:
   acme:
-    secretKey: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+    storage:
+      locations:
+        - {kind: s3, url: "s3://acme-data/", region: eu-west-1, roleArn: "arn:aws:iam::123456789012:role/keasy-acme"}

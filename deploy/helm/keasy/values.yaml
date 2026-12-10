@@ -15,14 +15,14 @@
 # `authProxy.redisUrl` is set, the Redis/Valkey the edge keeps sessions in.
 #
 # A plain `helm install` with no values does not render, on purpose: the domain,
-# Keycloak's URL and each organization's secret key have no sensible default,
-# and templates/_validate.tpl refuses to render without them.
+# Keycloak's URL and each organization's storage have no sensible default, and
+# templates/_validate.tpl refuses to render without them.
 #
 # Minimum to install (ci/orgs-values.yaml is a complete example):
 #   --set domain=keasy.example.com
 #   --set keycloak.url=https://auth.example.com
 #   --set authProxy.clientSecret=... --set authProxy.cookieSecret=...
-#   --set organizations.acme.secretKey=$(openssl rand -base64 32)
+#   --set organizations.acme.storage.locations[0].url=s3://... (kind, region, roleArn)
 
 # =========================================================================
 # keasy
@@ -91,14 +91,6 @@ server:
   logLevel: info
   # -- Name the organization's workspace takes the first time it starts.
   workspaceName: Workspace
-  # -- S3 and STS endpoints of a non-AWS object store (SeaweedFS, MinIO...).
-  # Empty: AWS. The credentials are not here: they are connections stored by
-  # the server (through the API or `bootstrap`).
-  s3:
-    # -- (string) `AWS_ENDPOINT_URL_S3`.
-    endpointUrl: ""
-    # -- (string) `AWS_ENDPOINT_URL_STS`.
-    stsEndpointUrl: ""
   # -- The server's SQLite database. SQLite allows one writer, so every server
   # runs one replica and an update stops the old pod before the new one starts.
   persistence:
@@ -118,31 +110,81 @@ server:
   # -- Extra pod options (orleap-common `pod`: nodeSelector, tolerations...).
   pod: {}
 
+# -- Defaults of every organization's storage service (kanzo-ui's
+# `services/storage`): it vends the credentials that open one prefix of the
+# organization's storage, for an hour, to the organization's server and to no
+# one else. Every organization has one: the server holds no key of the
+# organization's, so without it nothing could be read or written, and each
+# organization declares its own `storage.locations`. Each entry of
+# `organizations` can override any of these keys under its own `storage`.
+storage:
+  image:
+    registry: ghcr.io
+    repository: kanzo-tech/keasy-storage
+    tag: 0.50.2
+  # -- Required. Where the organization's data may live. Each is a storage URL
+  # (`s3://`, `abfss://container@account.dfs.core.windows.net/`, `gs://`) and,
+  # for S3, the role granted there; a location outside them is refused.
+  # Serialized as `STORAGE_LOCATIONS`. Set it per organization:
+  #   locations:
+  #     - kind: s3
+  #       url: s3://acme-data/graphs
+  #       region: eu-west-1
+  #       roleArn: arn:aws:iam::123456789012:role/keasy-storage
+  #       externalId: ""
+  #       # S3-compatible store (SeaweedFS, MinIO...), reached through its STS:
+  #       stsEndpoint: http://seaweedfs.storage.svc:8333
+  #       s3Endpoint: https://s3.acme.example
+  locations: []
+  # -- The identity the cloud grants a role on the organization's storage: the
+  # service holds no key of the organization's, its authority is the pod's
+  # (AWS's default chain, `DefaultAzureCredential`, Google's ADC).
+  serviceAccount:
+    # -- Where the cloud reads which identity the pods are, e.g. on EKS
+    # `eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/keasy-storage`
+    # (IRSA), on GKE `iam.gke.io/gcp-service-account: ...`, on AKS
+    # `azure.workload.identity/client-id: ...`.
+    annotations: {}
+    # -- Mount the ServiceAccount token. Needed only by an identity provider
+    # that does not project its own (a plain `AWS_WEB_IDENTITY_TOKEN_FILE`
+    # setup does not).
+    automountToken: false
+  # -- NetworkPolicy that lets only the organization's server reach the service:
+  # the web, the edge and Keycloak cannot. Needs a CNI that enforces them.
+  networkPolicy:
+    enabled: true
+  # -- Stateless; more than one only for availability.
+  replicas: 1
+  # -- Extra variables of the container (orleap-common `env` map). For an object
+  # store that is not AWS this is where the deployment's identity goes:
+  # `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` as `secretKeyRef`s.
+  env: {}
+  # -- Extra pod options (orleap-common `pod`: labels, nodeSelector, tolerations...).
+  # AKS workload identity wants the label `azure.workload.identity/use: "true"`.
+  pod: {}
+  resources: {}
+  # -- orleap-common preset (nano, micro, small...), used when `resources` is empty.
+  resourcesPreset: micro
+
 # -- Organizations, keyed by their alias in Keycloak (the subdomain they are
 # served at). Each one gets its own server: a Deployment, a Service named
 # `<fullname>-server-<alias>` (the web addresses it by that name), a volume and
-# a Secret. Every key of `server` can be overridden per organization.
+# its storage service. Every key of `server` can be overridden per organization.
 organizations: {}
   # acme:
-  #   # Sealing key of the credentials the server stores: 32 random bytes,
-  #   # base64 (`openssl rand -base64 32`). Losing it makes the volume
-  #   # unreadable, and the server refuses to start with a key that does not
-  #   # open the existing database.
-  #   secretKey: ""
-  #   # Or a Secret managed outside the chart, with the key under `secret-key`
-  #   # (and, if `bootstrapInSecret`, the bootstrap file under `bootstrap.json`).
-  #   existingSecret: ""
-  #   bootstrapInSecret: false
-  #   # Secrets and connections the server makes sure exist at every start
-  #   # (KEASY_BOOTSTRAP_FILE). Written to the organization's Secret as JSON.
+  #   # Connections the server makes sure exist at every start
+  #   # (KEASY_BOOTSTRAP_FILE), as in infra/dev/bootstrap.json:
+  #   #   {connections: [{name, target: {url, direction: source | sink}}]}
   #   bootstrap: {}
-  #   # Secrets and connections as in infra/dev/bootstrap.json:
-  #   #   {secrets: [{name, spec: {kind: s3, ...}}], connections: [...]}
   #   # The organization's branding: what goes under `branding:` in
   #   # KEASY_BRANDING_FILE (infra/dev/branding.example.yml: logo, theme_css,
   #   # families). An invalid one stops the server.
   #   branding: {}
   #   workspaceName: Acme
+  #   # Its storage service (see `storage`): the locations are the organization's.
+  #   storage:
+  #     locations:
+  #       - {kind: s3, url: "s3://acme-data/", region: eu-west-1, roleArn: "arn:aws:iam::123456789012:role/keasy-storage"}
   #   persistence:
   #     size: 5Gi
   #     existingClaim: ""

@@ -66,17 +66,35 @@ tests:
           path: metadata.annotations["helm.sh/resource-policy"]
           value: keep
 
-  - it: mounts an existing Secret without creating one
+  - it: mounts the bootstrap connections of an organization that declares them
     documentSelector:
       path: spec.selector.matchLabels["app.kubernetes.io/component"]
-      value: server-globex
+      value: server-acme
     asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: KEASY_BOOTSTRAP_FILE
+            value: /etc/keasy/bootstrap.json
       - contains:
           path: spec.template.spec.volumes
           content:
-            name: server-globex-secret
-            secret:
-              secretName: globex-keasy
+            name: server-acme-bootstrap
+            configMap:
+              name: t-keasy-server-acme-bootstrap
+
+  - it: holds no sealing key and no object store endpoint
+    documentSelector:
+      path: spec.selector.matchLabels["app.kubernetes.io/component"]
+      value: server-acme
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: KEASY_SECRET_KEY_FILE
+            value: /run/keasy/secret-key
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "AWS_ENDPOINT_URL_S3")]
 
   - it: routes every organization's host to the edge
     documentSelector:
@@ -92,3 +110,78 @@ tests:
       - equal:
           path: spec.rules[0].http.paths[0].backend.service.name
           value: t-keasy-auth-proxy
+
+  - it: gives an organization with storage locations its own storage service
+    documentSelector:
+      path: spec.selector.matchLabels["app.kubernetes.io/component"]
+      value: storage-acme
+    asserts:
+      - isKind:
+          of: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/kanzo-tech/keasy-storage:0.50.2
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: t-keasy-storage-acme
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AUTH_ORGANIZATION
+            value: acme
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AUTH_ISSUER
+            value: https://auth.example.com/realms/kanzo
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: STORAGE_LOCATIONS
+            value: '[{"externalId":"acme-external-id","kind":"s3","region":"eu-west-1","roleArn":"arn:aws:iam::123456789012:role/keasy-acme","url":"s3://acme-data/graphs"}]'
+
+  - it: points the server at its organization's storage service
+    documentSelector:
+      path: spec.selector.matchLabels["app.kubernetes.io/component"]
+      value: server-acme
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: KEASY_STORAGE_URL
+            value: http://t-keasy-storage-acme:8090
+
+  - it: lets only the organization's server reach its storage service
+    documentSelector:
+      path: spec.podSelector.matchLabels["app.kubernetes.io/component"]
+      value: storage-acme
+    asserts:
+      - isKind:
+          of: NetworkPolicy
+      - equal:
+          path: spec.ingress[0].from[0].podSelector.matchLabels["app.kubernetes.io/component"]
+          value: server-acme
+
+  - it: carries the cloud identity on the storage service's ServiceAccount
+    documentSelector:
+      path: metadata.annotations["eks.amazonaws.com/role-arn"]
+      value: arn:aws:iam::123456789012:role/keasy-storage
+    asserts:
+      - isKind:
+          of: ServiceAccount
+
+  - it: gives every organization its own storage service, with the identity it declares
+    documentSelector:
+      path: spec.selector.matchLabels["app.kubernetes.io/component"]
+      value: storage-globex
+    asserts:
+      - isKind:
+          of: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AWS_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: globex-storage
+                key: access-key-id
